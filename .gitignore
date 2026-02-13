@@ -46,4 +46,8 @@ data_images/
 dataset_mapping.csv
 dataset_mapping_final.csv
 *.mat
+*.pth
+perceive_processed.csv
+zuco_processed.csv
+perceive_eeg_tensors.pth
 
