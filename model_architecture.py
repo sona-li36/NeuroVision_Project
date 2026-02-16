@@ -2,72 +2,68 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-class MultiHeadAttention(nn.Module):
-    def __init__(self, embed_dim, num_heads):
-        super(MultiHeadAttention, self).__init__()
-        # PyTorch's optimized implementation of multi-head attention
-        self.attn = nn.MultiheadAttention(embed_dim=embed_dim, num_heads=num_heads, batch_first=True)
-        self.norm = nn.LayerNorm(embed_dim)
-        
-    def forward(self, x):
-        # x shape: [Batch, Seq_Len, Embed_Dim]
-        # Multi-head attention allows the model to attend to information from 
-        # different representation subspaces.
-        attn_output, _ = self.attn(x, x, x)
-        return self.norm(x + attn_output) # Residual connection + Norm
-
-class NeuroVisionHybrid(nn.Module):
-    def __init__(self, input_channels, time_steps=440, embedding_dim=768):
-        super(NeuroVisionHybrid, self).__init__()
-        
-        # 1. CNN FRONT-END: Spatial-Temporal Feature Extractor
-        # Role: "The Eyes" - Extracts local patterns and reduces noise
-        self.cnn_stem = nn.Sequential(
-            nn.Conv1d(input_channels, 64, kernel_size=15, stride=1, padding=7),
+class SpatialEncoder(nn.Module):
+    """Focuses on the 128-channel spatial relationships."""
+    def __init__(self, input_channels):
+        super().__init__()
+        self.conv = nn.Sequential(
+            nn.Conv1d(input_channels, 64, kernel_size=1, stride=1), # Pointwise spatial filter
             nn.BatchNorm1d(64),
-            nn.ReLU(),
-            nn.Conv1d(64, 128, kernel_size=15, stride=1, padding=7),
-            nn.BatchNorm1d(128),
-            nn.ReLU(),
-            nn.AdaptiveAvgPool1d(100) # Reduces time steps to a fixed sequence length
-        )
-        
-        # 2. TRANSFORMER BACK-END: Temporal Reasoning
-        # Role: "The Brain" - Captures global context and long-range dependencies
-        self.transformer_layer = MultiHeadAttention(embed_dim=128, num_heads=8)
-        
-        # 3. PROJECTION: Alignment with CLIP space
-        self.projection = nn.Sequential(
-            nn.Flatten(),
-            nn.Linear(128 * 100, 1024),
-            nn.ReLU(),
-            nn.Dropout(0.2),
-            nn.Linear(1024, embedding_dim)
+            nn.ELU(),
+            nn.Conv1d(64, 32, kernel_size=31, stride=2, padding=15),
+            nn.BatchNorm1d(32),
+            nn.ELU(),
+            nn.Dropout(0.5) # Heavy dropout to stop overfitting
         )
 
     def forward(self, x):
-        # x shape: [Batch, Channels, Time]
-        
-        # Step 1: CNN Feature Extraction
-        x = self.cnn_stem(x) # Shape: [Batch, 128, 100]
-        
-        # Step 2: Prepare for Transformer (Batch, Seq, Dim)
-        x = x.transpose(1, 2) # Shape: [Batch, 100, 128]
-        
-        # Step 3: Global Attention
-        x = self.transformer_layer(x) # Shape: [Batch, 100, 128]
-        
-        # Step 4: Final Projection to 768-D
-        embedding = self.projection(x) # Shape: [Batch, 768]
-        
-        # Normalize to live in the CLIP/Stable Diffusion latent space
-        return F.normalize(embedding, p=2, dim=1)
+        return self.conv(x)
 
-# --- TEST THE HYBRID ---
-if __name__ == "__main__":
-    # Test with 128 channels (PerceiveLab)
-    model = NeuroVisionHybrid(input_channels=128)
-    dummy_eeg = torch.randn(4, 128, 440) # [Batch, Channels, Time]
-    output = model(dummy_eeg)
-    print(f"Hybrid Output Shape: {output.shape}") # Should be [4, 768]
-    print("✅ Hybrid CNN-Transformer successfully built!")
+class TemporalEncoder(nn.Module):
+    """Focuses on the timing of the brainwaves using Attention."""
+    def __init__(self, input_dim):
+        super().__init__()
+        self.encoder_layer = nn.TransformerEncoderLayer(
+            d_model=input_dim, nhead=4, dim_feedforward=128, dropout=0.5, batch_first=True
+        )
+        self.transformer = nn.TransformerEncoder(self.encoder_layer, num_layers=2)
+
+    def forward(self, x):
+        return self.transformer(x)
+
+class NeuroVisionDualStream(nn.Module):
+    """The Dual-Model Fusion architecture."""
+    def __init__(self, input_channels=128, embedding_dim=768):
+        super().__init__()
+        
+        # Branch 1: Spatial
+        self.spatial_stream = SpatialEncoder(input_channels)
+        
+        # Branch 2: Temporal
+        self.temporal_stream = TemporalEncoder(input_dim=32)
+        
+        # Fusion & Bottleneck
+        # Merges the two models into one 768-D CLIP vector
+        self.fusion_head = nn.Sequential(
+            nn.Linear(32 * 220, 512), 
+            nn.ReLU(),
+            nn.Dropout(0.6), # Maximum regularization to break the 100% accuracy plateau
+            nn.Linear(512, embedding_dim)
+        )
+
+    def forward(self, x):
+        # x shape: [Batch, 128, 440]
+        
+        # 1. Process Spatial Stream
+        feat_spatial = self.spatial_stream(x) # [Batch, 32, 220]
+        
+        # 2. Process Temporal Stream (on the spatial features)
+        # Transpose for Transformer: [Batch, Seq, Dim]
+        feat_temporal = feat_spatial.transpose(1, 2) 
+        feat_fused = self.temporal_stream(feat_temporal)
+        
+        # 3. Final Fusion
+        feat_fused = feat_fused.transpose(1, 2).flatten(1)
+        embedding = self.fusion_head(feat_fused)
+        
+        return F.normalize(embedding, p=2, dim=1)
