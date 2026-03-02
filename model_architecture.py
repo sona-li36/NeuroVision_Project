@@ -44,18 +44,21 @@ class NeuroVisionDualStream(nn.Module):
         
         # Fusion & Bottleneck
         # Merges the two models into one 768-D CLIP vector
+        # Fusion & Bottleneck
+        # Merges the two models into one 768-D CLIP vector
         self.fusion_head = nn.Sequential(
-            nn.Linear(32 * 220, 512), 
+            nn.Linear(32 * 246, 32), 
             nn.ReLU(),
-            nn.Dropout(0.6), # Maximum regularization to break the 100% accuracy plateau
-            nn.Linear(512, embedding_dim)
+            nn.BatchNorm1d(32),
+            nn.Dropout(0.7), # Maximum regularization to break the 100% accuracy plateau
+            nn.Linear(32, embedding_dim)
         )
 
     def forward(self, x):
-        # x shape: [Batch, 128, 440]
+        # x shape: [Batch, 128, 492]
         
         # 1. Process Spatial Stream
-        feat_spatial = self.spatial_stream(x) # [Batch, 32, 220]
+        feat_spatial = self.spatial_stream(x) # [Batch, 32, 246]
         
         # 2. Process Temporal Stream (on the spatial features)
         # Transpose for Transformer: [Batch, Seq, Dim]
